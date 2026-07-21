@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Next.js build output
+.next/
+out/
+build/
+
+# Environment variable files — contain secrets, never commit
+.env
+.env.local
+.env.*.local
+
+# TypeScript incremental compilation
+*.tsbuildinfo
+next-env.d.ts
+
+# OS junk
+.DS_Store

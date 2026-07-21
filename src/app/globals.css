@@ -1,0 +1,134 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg:        #0a0c0f;
+  --bg2:       #0f1217;
+  --bg3:       #151920;
+  --border:    #1e2530;
+  --border2:   #252d3a;
+  --text:      #e2e8f0;
+  --muted:     #94a3b8;
+  --muted2:    #6b7280;
+  /* Mahindra red — brand accent (not the same red as --critical/--series
+     slots below, which stay reserved for status/categorical identity) */
+  --accent:    #f87171;
+  --accent2:   #fca5a5;
+
+  /* Status (fixed scale, dataviz skill) */
+  --good:     #0ca30c;
+  --warning:  #fab219;
+  --critical: #d03b3b;
+
+  /* 4-slot categorical (vehicle model lines/bars) */
+  --series-1: #3987e5;
+  --series-2: #199e70;
+  --series-3: #9085e9;
+  --series-4: #d95926;
+
+  /* Sequential single-hue (blue), feature-importance magnitude bars */
+  --seq-1: #cde2fb;
+  --seq-2: #9ec5f4;
+  --seq-3: #6da7ec;
+  --seq-4: #3987e5;
+  --seq-5: #256abf;
+  --seq-6: #184f95;
+
+  --highlight: #d95926;
+}
+
+:root[data-theme="light"] {
+  --bg:        #f8fafc;
+  --bg2:       #ffffff;
+  --bg3:       #f1f5f9;
+  --border:    #e2e8f0;
+  --border2:   #cbd5e1;
+  --text:      #0f172a;
+  --muted:     #334155;
+  --muted2:    #64748b;
+  --accent:    #b91c1c;
+  --accent2:   #dc2626;
+
+  --good:     #0ca30c;
+  --warning:  #fab219;
+  --critical: #d03b3b;
+
+  --series-1: #2a78d6;
+  --series-2: #1baf7a;
+  --series-3: #4a3aa7;
+  --series-4: #eb6834;
+
+  --seq-1: #9ec5f4;
+  --seq-2: #6da7ec;
+  --seq-3: #3987e5;
+  --seq-4: #2a78d6;
+  --seq-5: #1c5cab;
+  --seq-6: #104281;
+
+  --highlight: #eb6834;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  /* Flat surface — the sidebar/main-canvas/card layering (white / light
+     grey / white) does the visual work now, not a decorative gradient or
+     scanline texture. */
+  background: var(--bg2);
+  color: var(--text);
+  font-family: var(--font-sans), sans-serif;
+}
+
+/* Decorative "car on a road" banner (Sidebar's CarBanner.tsx). Animates
+   `left` (percentage relative to the containing block), NOT
+   `transform: translateX(%)` — that percentage resolves against the
+   moving element's own width, not the container's, which made an earlier
+   version barely move at all. */
+@keyframes mh-drive {
+  0%   { left: -15%; }
+  100% { left: 108%; }
+}
+.mh-car-drive {
+  animation: mh-drive 3s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mh-car-drive { animation: none; left: 40% !important; }
+}
+
+::-webkit-scrollbar { width: 4px; height: 4px; }
+::-webkit-scrollbar-track { background: var(--bg); }
+::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 2px; }
+
+.recharts-cartesian-grid-horizontal line,
+.recharts-cartesian-grid-vertical   line { stroke: var(--border); }
+.recharts-tooltip-wrapper            { z-index: 50; }
+
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border2);
+  outline: none;
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent);
+  cursor: pointer;
+  border: 2px solid var(--bg2);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+input[type="range"]::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent);
+  cursor: pointer;
+  border: 2px solid var(--bg2);
+  box-shadow: 0 0 0 1px var(--accent);
+}
