@@ -17,3 +17,5 @@ next-env.d.ts
 
 # OS junk
 .DS_Store
+.vercel
+.env*
