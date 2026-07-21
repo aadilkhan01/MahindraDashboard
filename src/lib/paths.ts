@@ -21,10 +21,3 @@ function pipeline2Dir(domain: Domain): string {
 export function outputsDir(domain: Domain): string {
   return path.join(pipeline2Dir(domain), "outputs");
 }
-
-export function scoreScript(domain: Domain): string {
-  return path.join(pipeline2Dir(domain), "score.py");
-}
-
-export const PYTHON_BIN =
-  process.env.PYTHON_BIN || "/opt/homebrew/Caskroom/miniconda/base/envs/kiln-env/bin/python";
