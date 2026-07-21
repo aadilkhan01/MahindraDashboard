@@ -2,19 +2,25 @@
 Vercel Python serverless function backing the dashboard's Interactive
 Explorer ("Live Prediction"). Ported from each domain's own pipeline_2/
 score.py --point mode (see the adityabirla-ml monorepo), trimmed to just
-what single-point prediction needs — no SHAP/explainability, no Mongo
-live-cycle scoring, no batch artifact export. Only the *current* best
-model's .pkl is bundled per domain (all three are XGBoost today, see
-api/_assets/<domain>/best_model.json) to keep the function's deployed size
-small; if a domain is retrained onto a different winning model, its new
-.pkl needs to be copied into api/_assets/<domain>/ too.
+what single-point prediction needs.
+
+Runtime deps are deliberately minimal (onnxruntime + numpy only, no
+pandas/scikit-learn/xgboost/pyarrow) — those four alone pulled in ~1.1GB
+of Linux wheels, blowing well past Vercel's 500MB function-size cap. Each
+domain's XGBRegressor was converted to ONNX offline (onnxmltools,
+verified <2e-5 max prediction diff vs the original model — see git
+history), and the fitted StandardScaler / training-set medians+modes were
+dumped to plain JSON, so nothing here needs to unpickle a scikit-learn or
+xgboost object. If a domain is retrained onto a different winning model,
+its ONNX export + scaler.json + reference.json all need regenerating from
+the new pipeline_2/ artifacts, not just copied in.
 """
 
 import json
 from pathlib import Path
 
-import joblib
-import pandas as pd
+import numpy as np
+import onnxruntime as ort
 from flask import Flask, jsonify, request
 
 app = Flask(__name__)
@@ -23,16 +29,8 @@ ASSETS_DIR = Path(__file__).resolve().parent / "_assets"
 
 CATEGORICAL_COLS = ["vehicle_model", "region", "season", "driving_mode"]
 
-# loss_pct_key/estimated_value_key/ideal_value_key match each domain's own
-# score.py field names exactly (see mahindra_btms/pipeline_2/score.py vs
-# mahindra_petrol|diesel/pipeline_2/score.py). The Node route this replaces
-# used src/lib/normalize.ts to collapse those onto one common
-# {predicted_loss_pct, predicted_estimated_value, ideal_value} shape for
-# the frontend — normalized here directly instead, since there's no
-# equivalent normalize step once this function is the only backend.
 DOMAIN_CONFIG = {
     "ev": {
-        "target_suffix": "range_loss_pct",
         "numeric_input_cols": [
             "battery_capacity_kwh", "vehicle_age_years", "battery_soh_pct", "outside_temp_c",
             "humidity_pct", "avg_speed_kmh", "fast_charge_freq_per_month", "cabin_ac_on",
@@ -41,7 +39,6 @@ DOMAIN_CONFIG = {
         "ideal_col": "ideal_range_km",
     },
     "petrol": {
-        "target_suffix": "mileage_loss_pct",
         "numeric_input_cols": [
             "engine_capacity_cc", "vehicle_age_years", "engine_health_pct", "outside_temp_c",
             "humidity_pct", "avg_speed_kmh", "service_overdue_days", "ac_on",
@@ -50,7 +47,6 @@ DOMAIN_CONFIG = {
         "ideal_col": "ideal_mileage_kmpl",
     },
     "diesel": {
-        "target_suffix": "mileage_loss_pct",
         "numeric_input_cols": [
             "engine_capacity_cc", "vehicle_age_years", "engine_health_pct", "outside_temp_c",
             "humidity_pct", "avg_speed_kmh", "service_overdue_days", "ac_on",
@@ -69,28 +65,17 @@ def load_artifacts(domain):
     if domain in _artifact_cache:
         return _artifact_cache[domain]
 
-    cfg = DOMAIN_CONFIG[domain]
     assets_dir = ASSETS_DIR / domain
-    best_name = json.loads((assets_dir / "best_model.json").read_text())["best_model"]
-    model = joblib.load(assets_dir / f"{best_name}_{cfg['target_suffix']}.pkl")
-    scaler = joblib.load(assets_dir / f"scaler_{cfg['target_suffix']}.pkl")
-    feature_cols = pd.read_csv(assets_dir / "feature_columns.csv")["feature"].tolist()
+    session = ort.InferenceSession(str(assets_dir / "model.onnx"))
+    input_name = session.get_inputs()[0].name
+    scaler = json.loads((assets_dir / "scaler.json").read_text())
+    feature_cols = json.loads((assets_dir / "feature_columns.json").read_text())
     density = json.loads((assets_dir / "training_density.json").read_text())
-    df = pd.read_parquet(assets_dir / "engineered.parquet")
-    reference = build_reference(df, feature_cols, cfg)
+    reference = json.loads((assets_dir / "reference.json").read_text())
 
-    artifacts = (model, scaler, feature_cols, density, best_name, reference)
+    artifacts = (session, input_name, scaler, feature_cols, density, reference)
     _artifact_cache[domain] = artifacts
     return artifacts
-
-
-def build_reference(df, feature_cols, cfg):
-    return {
-        "numeric_medians": {
-            c: float(df[c].median()) for c in cfg["numeric_input_cols"] if c in feature_cols
-        },
-        "categorical_modes": {c: df[f"{c}_raw"].mode().iloc[0] for c in CATEGORICAL_COLS},
-    }
 
 
 def _category_values(feature_cols, cat_col):
@@ -114,7 +99,16 @@ def build_feature_row(overrides, reference, feature_cols, cfg):
         for val in valid_values:
             row[f"{cat_col}_{val}"] = 1 if val == chosen else 0
 
-    return pd.DataFrame([row])[feature_cols], row
+    # float64 here, not float32: scikit-learn's StandardScaler.transform()
+    # (what these numbers are meant to match) computes in float64, and a
+    # value that lands almost exactly on one of the model's tree-split
+    # thresholds can flip to the other branch — and swing the prediction by
+    # several points — from a rounding difference as small as 1e-7 if the
+    # scaling itself is done in float32. Verified against the original
+    # sklearn+xgboost pipeline: float64 scaling here reproduces its output
+    # to <1e-4, float32 scaling did not (see git history).
+    ordered = np.array([[row[c] for c in feature_cols]], dtype=np.float64)
+    return ordered, row
 
 
 def confidence_flag(row_dict, density):
@@ -128,22 +122,25 @@ def confidence_flag(row_dict, density):
 
 def predict_point(domain, overrides):
     cfg = DOMAIN_CONFIG[domain]
-    model, scaler, feature_cols, density, best_name, reference = load_artifacts(domain)
+    session, input_name, scaler, feature_cols, density, reference = load_artifacts(domain)
 
-    row_df, row_dict = build_feature_row(overrides, reference, feature_cols, cfg)
+    row_arr, row_dict = build_feature_row(overrides, reference, feature_cols, cfg)
     chosen_model = overrides.get("vehicle_model", reference["categorical_modes"]["vehicle_model"])
     row_dict["_vehicle_model_chosen"] = chosen_model
 
-    scaled = scaler.transform(row_df)
-    pred_loss_pct = max(0.0, float(model.predict(scaled)[0]))
+    mean = np.array(scaler["mean"], dtype=np.float64)
+    scale = np.array(scaler["scale"], dtype=np.float64)
+    scaled = ((row_arr - mean) / scale).astype(np.float32)
 
-    ideal_value = row_df[cfg["ideal_col"]].iloc[0]
+    pred_loss_pct = max(0.0, float(session.run(None, {input_name: scaled})[0].reshape(-1)[0]))
+
+    ideal_value = row_dict[cfg["ideal_col"]]
     estimated_value = round(ideal_value * (1 - pred_loss_pct / 100.0), 2)
 
     low_confidence, support_n = confidence_flag(row_dict, density)
 
     return {
-        "model_used": best_name,
+        "model_used": "XGBoost",
         "inputs": dict(overrides),
         "predicted_loss_pct": round(pred_loss_pct, 2),
         "predicted_estimated_value": estimated_value,
